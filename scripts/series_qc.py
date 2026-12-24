@@ -8,6 +8,8 @@ here proves only the explicit structural checks recorded in the JSON report.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import re
@@ -16,6 +18,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, unquote_to_bytes, urlsplit
 
 HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$")
 
@@ -83,6 +86,204 @@ def png_size(path: Path) -> tuple[int, int]:
     if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
         raise ValueError(f"{path}: not a valid PNG with an IHDR header")
     return struct.unpack(">II", header[16:24])
+
+
+def inside_root(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+CSS_URL = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.IGNORECASE | re.DOTALL)
+CSS_IMPORT = re.compile(r"@import\s+(?!url\()\s*(['\"])(.*?)\1", re.IGNORECASE | re.DOTALL)
+URL_PRESENTATION_ATTRIBUTES = {
+    "clip-path", "color-profile", "cursor", "fill", "filter", "marker",
+    "marker-end", "marker-mid", "marker-start", "mask", "stroke",
+}
+
+
+def strip_css_comments(text: str) -> str:
+    """Remove CSS comments without treating comment markers inside strings as comments."""
+    output: list[str] = []
+    index = 0
+    quote: str | None = None
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            output.append(char)
+            if char == "\\" and index + 1 < len(text):
+                index += 1
+                output.append(text[index])
+            elif char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            output.append(char)
+            index += 1
+            continue
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            index = len(text) if end < 0 else end + 2
+            output.append(" ")
+            continue
+        output.append(char)
+        index += 1
+    return "".join(output)
+
+
+def absolute_file_reference(raw: str) -> bool:
+    """Reject machine-specific absolute paths even when they currently exist."""
+    return (
+        raw.startswith(("/", "\\"))
+        or re.match(r"^[A-Za-z]:[\\/]", raw) is not None
+        or Path(raw).is_absolute()
+    )
+
+
+def output_reference_audit(root: ET.Element, svg_path: Path, output_root: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    """Audit SVG and CSS render dependencies, excluding ordinary hyperlinks."""
+    references: list[dict[str, Any]] = []
+    issues: list[str] = []
+    output_root = output_root.resolve()
+    svg_path = svg_path.resolve()
+    source_ids = {
+        element.get("id")
+        for element in root.iter()
+        if element.get("id")
+    }
+    visited_css: set[Path] = set()
+    if not inside_root(svg_path, output_root):
+        issues.append(f"output SVG is outside output_root: {svg_path}")
+    if not output_root.is_dir():
+        issues.append(f"output_root is not a directory: {output_root}")
+
+    def fail(identifier: str, kind: str, raw: str, message: str) -> None:
+        issues.append(f"{identifier}: {message}")
+        references.append({"id": identifier, "kind": kind, "href": raw, "pass": False})
+
+    def audit(raw_value: str | None, identifier: str, base_dir: Path) -> tuple[tuple[Any, ...] | None, Path | None]:
+        if raw_value is None or not raw_value.strip():
+            fail(identifier, "missing", "", "missing or empty resource reference")
+            return None, None
+        raw = raw_value.strip()
+        if raw.startswith("#"):
+            target = unquote(raw[1:])
+            valid = bool(target) and target in source_ids
+            references.append({
+                "id": identifier, "kind": "internal", "href": raw,
+                "target_exists": valid, "pass": valid,
+            })
+            if not valid:
+                issues.append(f"{identifier}: missing internal fragment target: {raw}")
+            return ("fragment", str(svg_path), target) if valid else None, None
+        if raw.lower().startswith("data:"):
+            try:
+                data_main = raw.split("#", 1)[0]
+                metadata, payload = data_main[5:].split(",", 1)
+                encoded = unquote_to_bytes(payload)
+                if "base64" in metadata.lower().split(";"):
+                    encoded = re.sub(rb"\s+", b"", encoded)
+                    decoded = base64.b64decode(encoded, validate=True)
+                else:
+                    decoded = encoded
+                if not decoded:
+                    raise ValueError("empty decoded payload")
+            except (ValueError, binascii.Error) as exc:
+                fail(identifier, "embedded", raw, f"invalid embedded data URI: {exc}")
+                return None, None
+            digest = hashlib.sha256(decoded).hexdigest()
+            references.append({
+                "id": identifier, "kind": "embedded", "href": raw,
+                "decoded_bytes": len(decoded), "decoded_sha256": digest, "pass": True,
+            })
+            return ("embedded", digest), None
+
+        windows_drive = re.match(r"^[A-Za-z]:[\\/]", raw) is not None
+        parsed = urlsplit(raw)
+        if not windows_drive and (parsed.scheme or raw.startswith("//")):
+            fail(identifier, "external-uri", raw, f"external URI is not output-local: {raw}")
+            return None, None
+        raw_path = raw if windows_drive else unquote(parsed.path)
+        if not raw_path:
+            fail(identifier, "missing", raw, "resource path is empty")
+            return None, None
+        if absolute_file_reference(raw_path):
+            fail(identifier, "absolute-file", raw, f"absolute file references are not relocatable: {raw}")
+            return None, None
+
+        resolved = (base_dir / raw_path).resolve()
+        local = inside_root(resolved, output_root)
+        exists = local and resolved.is_file() and resolved.stat().st_size > 0
+        fragment = unquote(parsed.fragment)
+        fragment_valid = True
+        if exists and fragment:
+            try:
+                target_root = ET.parse(resolved).getroot()
+                target_count = sum(1 for element in target_root.iter() if element.get("id") == fragment)
+                fragment_valid = target_count == 1
+            except (OSError, ET.ParseError):
+                fragment_valid = False
+        valid = exists and fragment_valid
+        references.append({
+            "id": identifier, "kind": "file", "href": raw,
+            "resolved": str(resolved), "inside_output_root": local,
+            "nonempty_file": exists, "fragment": fragment or None,
+            "fragment_target_valid": fragment_valid, "pass": valid,
+        })
+        if not local:
+            issues.append(f"{identifier}: reference escapes output_root: {raw}")
+        elif not exists:
+            issues.append(f"{identifier}: missing or empty output-local reference: {raw}")
+        elif not fragment_valid:
+            issues.append(f"{identifier}: missing or duplicate fragment target in referenced document: {raw}")
+        if valid and fragment and resolved == svg_path:
+            signature: tuple[Any, ...] = ("fragment", str(svg_path), fragment)
+        else:
+            signature = ("file", str(resolved), fragment)
+        return (signature if valid else None), resolved if exists else None
+
+    def audit_css(text: str, identifier: str, base_dir: Path) -> None:
+        active_text = strip_css_comments(text)
+        matches: list[tuple[int, str, bool]] = []
+        for match in CSS_URL.finditer(active_text):
+            is_import = active_text[:match.start()].rstrip().lower().endswith("@import")
+            matches.append((match.start(), match.group(2), is_import))
+        matches.extend((match.start(), match.group(2), True) for match in CSS_IMPORT.finditer(active_text))
+        for _, raw, is_import in sorted(matches):
+            _, resolved = audit(raw, identifier, base_dir)
+            if not is_import or resolved is None or resolved in visited_css:
+                continue
+            visited_css.add(resolved)
+            try:
+                nested = resolved.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                fail(identifier, "css", str(resolved), f"cannot read output-local stylesheet: {exc}")
+                continue
+            audit_css(nested, f"{identifier}@{resolved.name}", resolved.parent)
+
+    for element in root.iter():
+        tag = element.tag.rsplit("}", 1)[-1].lower()
+        identifier = element.get("id", f"<{tag}:no-id>")
+        if tag in {"image", "use", "feimage"}:
+            modern_href = element.get("href")
+            legacy_href = element.get("{http://www.w3.org/1999/xlink}href")
+            modern_signature, _ = audit(modern_href, identifier, svg_path.parent) if modern_href is not None else (None, None)
+            legacy_signature, _ = audit(legacy_href, identifier, svg_path.parent) if legacy_href is not None else (None, None)
+            if modern_href is None and legacy_href is None:
+                audit(None, identifier, svg_path.parent)
+            elif (modern_href is not None and legacy_href is not None
+                    and modern_signature != legacy_signature):
+                issues.append(f"{identifier}: href and xlink:href resolve to different or invalid resources")
+                references.append({"id": identifier, "kind": "mismatched-dual-href", "pass": False})
+        if element.get("style"):
+            audit_css(element.get("style", ""), f"{identifier}:style-attribute", svg_path.parent)
+        for attribute, value in element.attrib.items():
+            attribute_name = attribute.rsplit("}", 1)[-1].lower()
+            if attribute_name in URL_PRESENTATION_ATTRIBUTES:
+                audit_css(value, f"{identifier}:@{attribute_name}", svg_path.parent)
+        if tag == "style":
+            audit_css("".join(element.itertext()), f"{identifier}:style-element", svg_path.parent)
+    return references, issues
 
 
 def main() -> int:
@@ -180,6 +381,17 @@ def main() -> int:
                       {"path": str(png_path), "dimensions": dimensions})
                 check(f"{prefix}: PNG orientation", orientation(dimensions) == actual_orientation,
                       {"svg": actual_orientation, "png": orientation(dimensions)})
+
+            if figure.get("require_output_local_assets", False):
+                output_root_value = figure.get("output_root", spec.get("output_root"))
+                if not isinstance(output_root_value, str) or not output_root_value.strip():
+                    check(f"{prefix}: output-local render dependencies", False,
+                          "set top-level or per-figure output_root when this check is enabled")
+                else:
+                    output_root = resolve(base, output_root_value).resolve()
+                    references, issues = output_reference_audit(root, output_svg, output_root)
+                    check(f"{prefix}: output-local render dependencies", not issues,
+                          {"output_root": str(output_root), "references": references, "issues": issues})
         except (KeyError, OSError, ValueError, ET.ParseError) as exc:
             check(prefix, False, str(exc))
 
