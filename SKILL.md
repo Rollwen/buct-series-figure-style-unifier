@@ -47,8 +47,6 @@ For a replacement/addition, generate or draw it against the **already confirmed 
 
 Save actual tool outputs into `/app/work`, then write/copy the required deliverables into `/app/output`. If editable SVG is also required, create a genuine vector/text SVG corresponding to the PNG; do not claim that merely embedding a generated PNG makes all science editable.
 
-**Make every delivered SVG renderable from the output deliverables alone.** For each required raster/vector image, font, or other render dependency, either embed its actual bytes as a data URI or copy the same bytes into an output-local path allowed by the case (for example `/app/output/assets/canonical-reactor.png`) and rewrite every applicable `href`, `xlink:href`, and CSS resource reference. Prefer one shared output-local copy over repeated embedding when the contract permits auxiliary files. A delivered SVG must not depend at view time on `/app/work`, an absolute machine-specific path, an original input location, or a remote URL unless the case explicitly requires that external mechanism. Keep provenance separate from delivery: retain the actual source path/hash in the asset ledger and, when the case schema permits, add an output-relative `delivery_path` whose bytes have the same hash.
-
 ## 3. Establish one reusable style and asset ledger
 
 Write `/app/output/style_config.json` using the case-requested location/name if different:
@@ -95,14 +93,11 @@ For each figure, read the output SVG source and inspect the actual PNG/render wi
 - orientation, dimensions, node count, connectivity, arrow direction and object identity;
 - required asset-to-object mapping and occurrence count;
 - cross-series object geometry, icon vocabulary, palette roles, font stack, sizes and stroke treatment;
-- clipping, overlap, blank output, malformed glyphs and unintended extra objects;
-- output-only portability: every render dependency is embedded or inside `/app/output`, with no broken-image placeholder or missing resource.
+- clipping, overlap, blank output, malformed glyphs and unintended extra objects.
 
 If a check fails, edit/regenerate the actual figure and inspect it again. Do not mark a prompt as proof that the generated image complies. Do not claim visual inspection if no rendered output was opened.
 
-Before finalizing, copy only the declared `/app/output` deliverables into a fresh isolated directory or container. The original `/app/work`, `/input`, and `/app/output` locations must be unavailable to the isolated renderer, and network access must be disabled; merely copying files while leaving those locations readable is not sufficient. Render every SVG there and open the isolated renders. Where PNG is required, compare them with the delivered PNGs; otherwise compare against the original render/source. Scientific content and appearance must remain unchanged. A successful render in the original `work`/`output` sibling layout, or one that can fall back to absolute paths or network resources, is not portability evidence. If isolation exposes a broken reference, copy or embed the same asset bytes, update only the resource references, rerender, and repeat the inspection.
-
-Create `/app/work/series_qc_spec.json` from the **current** inventory. The validator supports per-figure `id`, `source_svg`, `output_svg`, optional `output_png`, `require_png`, `orientation`, `node_ids` or `expected_node_count` with `node_attribute`, `critical_ids`, `required_text`, `required_assets`, `preserve_node_count`, `preserve_all_source_text`, and `require_output_local_assets`. Set top-level `output_root` to the actual `/app/output` and set `require_output_local_assets: true` for each final SVG that must be output-local (normally every final SVG). The validator checks the SVG and `<image>`, `<use>`, `<feImage>`, inline CSS `url(...)`, and CSS `@import` dependencies: internal fragments need exactly one target, embedded data must have a nonempty decodable payload, and files must use nonempty output-relative paths inside the root. Absolute paths and remote URIs fail even if currently readable; local stylesheets are scanned recursively, and dual `href` declarations must resolve to the same resource. If the case explicitly requires an external mechanism, record that exception and use the contract's required check plus isolated rendering rather than forcing a contradictory validator failure. Other top-level keys are `case_id`, `figures`, `style_config`, and `asset_map`; set `synthetic` only for a synthetic test. This reference check supplements rather than replaces the network-disabled isolated render and visual inspection.
+Create `/app/work/series_qc_spec.json` from the **current** inventory. The validator supports per-figure `id`, `source_svg`, `output_svg`, optional `output_png`, `require_png`, `orientation`, `node_ids` or `expected_node_count` with `node_attribute`, `critical_ids`, `required_text`, `required_assets`, `preserve_node_count`, and `preserve_all_source_text`. Top-level keys are `case_id`, `figures`, `style_config`, and `asset_map`; set `synthetic` only for a synthetic test.
 
 Run:
 

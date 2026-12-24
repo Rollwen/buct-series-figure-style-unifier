@@ -9,7 +9,7 @@
 # 好作品
 
 - `SKILL.md` 是入口：先读 `/input/case.json`、`task.md` 和输出契约，建立逐图科学/方向/节点/素材清单；优先直接编辑 SVG，位图或确需模型重建时必须调用实际 generate/edit 工具；每张图都要落地并查看实际渲染结果。
-- `scripts/series_qc.py` 仅使用 Python 标准库，检查运行时清单中声明的 SVG 可解析性、可编辑对象、方向、关键 ID、节点数、科学文字、素材哈希/映射、统一 profile，以及可选 PNG 头和方向。启用 `require_output_local_assets` 后，还检查最终 SVG 位于 `output_root` 内，审计 `<image>`、`<use>`、`<feImage>`、内联 CSS `url(...)`、`@import` 及本地样式表的递归依赖：内部片段必须有唯一目标，data URI 必须能解码为非空负载，文件必须采用输出相对路径且非空，绝对路径即使当前可读也失败，双 `href` 按解析后的资源身份比较。它输出真实 JSON 报告，FAIL 返回非零状态；引用检查不替代断网、原目录不可访问的隔离渲染和看图。
+- `scripts/series_qc.py` 仅使用 Python 标准库，检查运行时清单中声明的 SVG 可解析性、可编辑对象、方向、关键 ID、节点数、科学文字、素材哈希/映射、统一 profile，以及可选 PNG 头和方向。它输出真实 JSON 报告，FAIL 返回非零状态。
 - `scripts/contract_result.py` 从当前案例提取 `output_contract`，检查 `case_id`、常见 JSON Schema 必填字段/类型/数组和实际产物路径，再写最终 `result.json`；不会自动编造缺失字段。
 - `examples/SYNTHETIC_MINIMAL.md` 明确给出虚构的双图最小例，说明复用方式，不包含任何隐藏案例答案或预制结果。
 
@@ -17,13 +17,11 @@
 
 # 好效果
 
-实际验证使用 `validation/` 与本轮 `reanalysis-validation/` 下的**显式合成材料**，未使用或声称测试隐藏案例：
+实际验证全部使用 `validation/` 下的**显式合成最小例**，未使用或声称测试隐藏案例：
 
 1. 自制两张 320×180 横向 SVG，各含 `sample`、`sensor` 两节点和一条边，源图使用不同颜色/字体；输出统一为同一字体、描边和角色色板，并在两张图中复用同一个合成 `sample-icon.svg`。两张实际 SVG 均由本地 Edge 渲染成 PNG，并已打开查看；两图显示一致，节点、方向和文字保持。
 2. `series_qc.py` 的正向 SVG/配置/结果测试通过 43 项声明检查；加入两张实际 PNG 后通过 47 项检查。素材 SHA-256、映射、共享 profile、节点 ID/数量、方向和源文字均通过。
 3. 负向测试按预期失败：把 `Sample` 改为 `Specimen`、把横向改为纵向、删除一个节点的计数属性均被 QC 拒绝；缺少 `asset_map` 的结果草稿被契约校验拒绝。正向 `result.json` 及产物路径检查通过。
 4. 运行入口和证据保存在 `validation/run_validation.py`、`validation/test_summary.json`、`validation/artifacts/series_qc.json`、`series_qc_with_png.json` 与 `result.json`。
-5. 本轮只针对**输出可移植性**复核既有 `SYN-C6011-CANONICAL-AB` 三图实际基线：仅复制交付 SVG 到隔离目录后，6 个 `../work` 图像引用均失效，Edge 实际显示破损图像占位；把相同 canonical bytes 复制到交付目录 `assets/` 并只改引用前缀后，6 个引用均位于输出内，三张新 PNG 与原交付 PNG 逐字节一致，三张 SVG 的非 `href` 内容也完全一致。历史 QC 对隔离目录误报 66 项 PASS；候选对同一目录为 69 项中 3 项引用 FAIL，对可移植副本为 69 项 PASS，嵌入 data URI 的既有图为 5 项 PASS。原最小例在未启用新选项时仍为 43 项和含 PNG 47 项 PASS。证据在 `reanalysis-validation/portability-comparison.json`、`qc-*.json` 及六张实际渲染 PNG；这只是本地合成输出交付检查，不是官方分数或新生图基准。
-6. 独立代码审查进一步发现绝对路径、空 data URI、缺失片段和 CSS 依赖的漏检，以及同目标双 `href` 的误报。修正后新增 31 个显式合成对抗案例全部符合预期：输出内现存绝对路径仍被拒绝，空/畸形 data URI（包括把 fragment 伪装成负载）和缺失片段被拒绝，同文档及跨写法的等价双 `href` 通过，presentation attribute、递归本地 CSS 与无扩展名样式表按实际依赖判定，CSS 注释不误报。修正后的原 43/47 项报告与此前版本逐字节一致，科学文字、方向和节点负例继续失败。证据在 `two-stage-validation/reference-audit-tests.json` 与 `stage2-final-*.json`。
 
-限制：这些检查证明声明的结构/配置条件，不证明任意科学图都正确，也不等于人工视觉评分。未在本题隐藏素材上运行，未声称完成模型生图基准；复杂位图生成仍可能出现内容漂移，需要按 Skill 重编辑和复看。自动输出引用检查覆盖上述 SVG 元素、内联 CSS 与递归本地样式表，但不能证明渲染器绝无其他外部访问；断网且原 work/input/output 不可访问的隔离渲染和实际看图仍是强制步骤。契约校验器不覆盖所有 JSON Schema 关键字，遇到其他关键字须按原契约另行严格核验。
+限制：这些检查证明声明的结构/配置条件，不证明任意科学图都正确，也不等于人工视觉评分。未在本题隐藏素材上运行，未声称完成模型生图基准；复杂位图生成仍可能出现内容漂移，需要按 Skill 重编辑和复看。SVG 外部素材引用在运行时需可访问，字体外观依赖运行环境；契约校验器不覆盖所有 JSON Schema 关键字，遇到其他关键字须按原契约另行严格核验。
