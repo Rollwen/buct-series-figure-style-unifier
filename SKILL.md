@@ -1,97 +1,55 @@
 ---
 name: series-figure-style-unifier
-description: Produce a unified scientific figure series by locking per-figure invariants, reusing one canonical asset per semantic role, applying one frozen style profile, and verifying every rendered figure against the case's required objects, asset counts, texts, orientation, and node relations. Use when unifying existing figures, adding a figure, or replacing one, with delivery of actual SVG/PNG files, a reusable asset map and style config, and result.json under the case output_contract.
+description: Reuse confirmed scientific-figure assets and unify object rendering, icons, color, and typography across an existing, added, or replaced figure series while preserving scientific content, orientation, node counts, and case-specific asset mappings. Use for runtime delivery of editable SVG, PNG previews when requested, reusable asset/style JSON, QC, and result.json under the case output_contract.
 ---
 
 # Series figure asset/style unifier
 
-## 0. Deliverables first, and budget discipline
+## 1. Read the actual case and lock invariants
 
-A run ends only when the case `output_contract` is satisfied by actual files: every required figure as a real SVG (plus PNG when the case requires it), the reusable asset map and style configuration, and a `result.json` written against the current case. Prompts, plans, style advice, or "would generate" text never count as output.
+Read `/input/case.json`, the runtime `task.md`, and `environment/resources.yaml` when present. Work in `/app/work`; deliver to `/app/output`. Treat the case's `output_contract` as the only authority for required filenames, fields, formats, and figure count. Do not assume a hidden case has the same schema as the synthetic example.
 
-Platform runs have a finite budget (on the order of 64 model requests and 900 seconds). Spend it deliberately:
+Create `/app/work/inventory.json` before drawing. For every figure record:
 
-- Plan the whole series once from the case before generating anything; do not restart the plan per figure.
-- At most two generation/edit attempts per artwork; if the second still fails, fix by direct SVG/file editing instead of a third model call.
-- Keep each generation prompt compact and complete (Section 3); long prose wastes response tokens and invites drift.
-- Verify deterministically (scripts, text diffs, counts) and open each final render once, decisively; do not burn requests on repeated speculative regenerations.
+- case figure ID, source path, required output SVG/PNG paths, dimensions and **landscape/portrait/square orientation**;
+- exact scientific text, equations, units, legends, node/object IDs, edge/arrow relations, and the case-declared node count;
+- objects that must use a supplied asset, the asset ID/path, allowed count, and target object/stage;
+- the confirmed reference figure/style and explicit style requirements;
+- elements allowed to change and elements locked.
 
-## 1. Lock the case invariants before drawing
+Inventory supplied assets by content, not filename alone. Hash each source asset. If the case gives an explicit mapping or count, it overrides visual similarity. Never swap assets between semantic roles, duplicate an asset to satisfy a missing object, invent scientific content, rotate a figure to fit, or add/remove/merge/split nodes. A style reference controls appearance only, not topology or scientific wording.
 
-Read `/input/case.json`, the runtime `task.md`, and `environment/resources.yaml` when present. Work in `/app/work`; deliver to `/app/output`. The case `output_contract` is the only authority for required filenames, fields, formats, and figure count. Do not assume a hidden case matches the shipped example.
+## 2. Produce real files, not advice
 
-Write `/app/work/inventory.json` first. For every figure record exactly:
+Every required figure must result from an actual runtime file edit/write or image generate/edit call. Never return only prompts, a style guide, or suggested code.
 
-- figure ID, source path, required output SVG/PNG paths, canvas dimensions and **orientation** (landscape/portrait/square);
-- node/object IDs, the case-declared node count, and every directed edge with its direction;
-- **every scientific text string verbatim** (labels, titles, equations, units, legends), extracted from the source so it can be diffed later;
-- the object → asset mapping with the required count per object per figure, and the asset IDs/paths supplied;
-- the confirmed reference figure/style requirements, and which elements are locked versus allowed to change.
+Choose the least destructive route:
 
-Inventory supplied assets by content, not filename: hash each one (SHA-256). An explicit case mapping or count overrides visual similarity. Never swap assets between semantic roles, duplicate an asset to fill a missing object, invent scientific content, rotate a figure to fit, or add/remove/merge/split nodes. A style reference controls appearance only, never topology or wording.
+### A. Editable SVG/vector source (preferred for fidelity)
 
-## 2. Freeze one style profile and one canonical asset per role
+Use direct SVG/text edits and explicit SVG groups with stable semantic IDs. Reuse supplied vector/raster assets by their mapped object IDs. Change only presentation attributes and allowed geometry. Keep scientific labels as real Unicode `<text>`/`<tspan>` content. Keep the original viewBox aspect/orientation and all locked nodes and edges.
 
-Extract or define the series style tokens once and record them in the style configuration (Section 5): background, primary, accent and text colors as hex values, one font stack, stroke width and caps, and the icon geometry rule. All figures share one `profile_id`; per-figure orientation and case-declared exceptions are recorded, not overridden.
+Write the actual output SVG. When PNG is required, render **that same SVG** with an available environment renderer, then inspect the PNG. Do not install dependencies. Supplied raster assets may remain `<image>` elements, but an image-only wrapper is not an editable reconstruction of the figure's scientific objects.
 
-For each semantic role (object type) in the case, establish **one canonical asset** and reuse it across the whole series:
+### B. Raster source, missing drawable asset, or explicitly requested model rendering
 
-- Prefer a supplied asset that the case maps to that role. If none is drawable, generate one non-text artwork through the environment's image tool.
-- A canonical asset contains no text, letters, numbers, logos, watermarks, decorative frames, or extra objects. Inspect it before accepting it.
-- Record its actual path and SHA-256 in the asset map. Every figure must reuse these exact bytes (if a vector tracing is needed, trace the canonical asset once and reuse that one trace for all figures); never re-generate or re-derive a role's artwork per figure.
-- For an added or replaced figure, read the frozen asset map and style configuration first and continue from them. Do not re-guess roles, geometry, palette, or fonts.
+Call the environment's actual image generate/edit tool (for example `generate_image`) for each required figure or canonical asset. On an edit, pass the source figure and every allowed reference needed in `reference_images`; on generation, pass the confirmed style reference and canonical assets supported by the tool. Respect the tool's reference limit by prioritizing source, style, then mapped assets rather than dropping a required asset.
 
-## 3. Produce each figure with real tools
+The complete runtime prompt must state:
 
-Every required figure must result from an actual file edit/write or an actual image generate/edit call in this run.
-
-### Route A — editable SVG/vector source (preferred)
-
-Edit the SVG directly: stable semantic group IDs, presentation-only changes unless the case allows more, original viewBox aspect and orientation kept, all locked nodes and edges intact. Keep every scientific label as real Unicode `<text>`/`<tspan>` content at its locked position. Supplied raster assets may stay as `<image>` elements; an image-only wrapper is not an editable reconstruction.
-
-### Route B — raster source, missing artwork, or case-required model rendering
-
-Call the environment's actual image generate/edit tool (for example `generate_image`). On an edit, pass the source figure plus every allowed reference the tool accepts; on generation, pass the confirmed style reference and the canonical assets. If the tool caps references, prioritize source, style, then mapped assets rather than dropping a required asset.
-
-Each prompt states, compactly:
-
-1. figure ID, output aspect/orientation, and the scientific scene;
+1. the exact figure ID, output aspect/orientation and scientific scene;
 2. exact locked labels/symbols/units and node/edge counts;
 3. each asset's semantic role and required occurrence count;
-4. the frozen style tokens (hex colors, font, stroke, background);
-5. "no text, letters, numbers, logos, watermarks, borders, or extra objects; preserve all non-target scientific content and relations; do not add, remove, rotate, merge, or infer objects."
+4. confirmed palette, typography, stroke, icon and background rules;
+5. “preserve all non-target scientific content and relations; do not add, remove, rotate, merge, or infer objects.”
 
-**Watermark/band protocol.** Image tools may append a vendor band (for example a bottom "AI generated" strip). Do not try to erase it with another generate/edit call — that redraws the artwork. Instead measure the appended band and crop exactly those pixels from the final asset with an already-available tool or library (or exclude the band via the SVG viewport) — never install dependencies. Crop only pixels **below the case-expected canvas area** or an unmistakable vendor strip; if the suspect region overlaps the expected canvas, do not crop — regenerate once, else use Route A. After cropping, re-inspect to confirm the artwork is unscaled and unretouched, no scientific content was cut, and dimensions still match the layout. If the artwork itself (not an appended band) contains text or extra objects, regenerate it once with a stricter prompt; if it still does, treat the asset as failed and use Route A.
+For a replacement/addition, generate or draw it against the **already confirmed canonical assets and style**, then freeze those choices for subsequent figures. Do not rely on a seed or prose alone for identity: include the canonical reference in each applicable generate/edit call. If exact text cannot be preserved by the image model, generate only the non-text artwork and add the exact labels through direct SVG editing.
 
-**Text rule.** If the model cannot preserve exact text, generate only the non-text artwork and add every label through direct SVG editing. Never let rendered model text substitute for a locked label.
+Save actual tool outputs into `/app/work`, then write/copy the required deliverables into `/app/output`. If editable SVG is also required, create a genuine vector/text SVG corresponding to the PNG; do not claim that merely embedding a generated PNG makes all science editable.
 
-Save tool outputs in `/app/work`, then write the deliverables into `/app/output`. When both SVG and PNG are required, render the PNG from **the final SVG** with an available environment renderer — do not install dependencies — and inspect that PNG. If the case also requires an editable SVG, create a genuine vector/text SVG corresponding to the rendered figure; embedding the generated PNG in an SVG wrapper is not an editable reconstruction.
+## 3. Establish one reusable style and asset ledger
 
-## 4. Verify every figure against its invariant row
-
-For each figure, render the actual output and open it with the image-reading tool. Compare against the Section 1 inventory row, side by side with the source and the style reference:
-
-- every object of each mapped role appears exactly the case-required number of times, using the canonical asset;
-- the output text set equals the locked source text set verbatim (diff the strings; check units and symbols);
-- orientation, canvas dimensions, node IDs and count, edge connectivity and arrow direction;
-- the frozen style tokens are what is actually drawn (palette roles, font stack, stroke);
-- no watermark, border, extra or missing object, clipping, overlap, blank area, or malformed glyph.
-
-Fix failures by editing the real file (or one bounded regeneration per Section 0), then re-render and re-check. A prompt is never evidence of compliance; an unopened render is never "inspected".
-
-Then run the deterministic validator with a spec built from the current inventory (`/app/work/series_qc_spec.json`; per-figure `id`, `source_svg`, `output_svg`, optional `output_png`/`require_png`, `orientation`, `node_ids` or `expected_node_count` with `node_attribute`, `critical_ids`, `required_text`, `required_assets`, `preserve_node_count`, `preserve_all_source_text`; top-level `case_id`, `figures`, `style_config`, `asset_map`, and `synthetic` only for synthetic tests):
-
-```sh
-python /skills/weekly-skill/scripts/series_qc.py \
-  --spec /app/work/series_qc_spec.json \
-  --report /app/output/series_qc.json
-```
-
-If the Skill is mounted elsewhere, resolve the script relative to the actual `SKILL.md`. Spec-relative paths resolve from the spec directory. A PASS covers only the declared structural checks — never scientific or visual correctness by itself. Any FAIL must be fixed or truthfully disclosed in the runtime audit and result status.
-
-## 5. Deliver the reusable configuration and result.json
-
-Write `/app/output/style_config.json` (or the case-requested path/name), with current-case values replacing every illustrative one:
+Write `/app/output/style_config.json` using the case-requested location/name if different:
 
 ```json
 {
@@ -106,9 +64,54 @@ Write `/app/output/style_config.json` (or the case-requested path/name), with cu
 }
 ```
 
-Write `/app/output/asset_map.json` recording each asset's ID, actual source path, computed lowercase SHA-256, semantic object/role, applicable figures, and count. If a canonical asset was generated at runtime, say so; never imply it was supplied. Do not place source binaries in the Skill package.
+Replace every illustrative value with current-case values. Use role-based hex colors, one declared font stack, consistent stroke/icon rules, and one `profile_id` shared by all series figures. Preserve per-figure orientation and case-specified exceptions explicitly instead of silently overriding them.
 
-Finally draft `/app/work/result_draft.json` with the current `case_id` and all fields required by the case `output_contract`, using actual delivered relative paths and truthful statuses, then validate and write:
+Write `/app/output/asset_map.json`:
+
+```json
+{
+  "schema_version": "1.0",
+  "assets": [{
+    "asset_id": "CURRENT_ASSET_ID",
+    "source_path": "RELATIVE_OR_ABSOLUTE_RUNTIME_SOURCE",
+    "sha256": "COMPUTED_LOWERCASE_SHA256",
+    "object_id": "CURRENT_SEMANTIC_OBJECT_ID",
+    "used_as": "CURRENT_STAGE_OR_ROLE",
+    "figures": ["CURRENT_FIGURE"],
+    "count": 1
+  }]
+}
+```
+
+Reuse this ledger for additions/replacements. If a canonical asset was generated at runtime, record its actual output path and hash and identify its source as generated; never imply it was supplied. Do not place source binaries in the Skill package.
+
+## 4. Inspect, correct, and validate the actual outputs
+
+For each figure, read the output SVG source and inspect the actual PNG/render with the image-reading tool. Check side by side against source and reference:
+
+- scientific meaning, exact labels/symbols/units, all locked annotations and legends;
+- orientation, dimensions, node count, connectivity, arrow direction and object identity;
+- required asset-to-object mapping and occurrence count;
+- cross-series object geometry, icon vocabulary, palette roles, font stack, sizes and stroke treatment;
+- clipping, overlap, blank output, malformed glyphs and unintended extra objects.
+
+If a check fails, edit/regenerate the actual figure and inspect it again. Do not mark a prompt as proof that the generated image complies. Do not claim visual inspection if no rendered output was opened.
+
+Create `/app/work/series_qc_spec.json` from the **current** inventory. The validator supports per-figure `id`, `source_svg`, `output_svg`, optional `output_png`, `require_png`, `orientation`, `node_ids` or `expected_node_count` with `node_attribute`, `critical_ids`, `required_text`, `required_assets`, `preserve_node_count`, and `preserve_all_source_text`. Top-level keys are `case_id`, `figures`, `style_config`, and `asset_map`; set `synthetic` only for a synthetic test.
+
+Run:
+
+```sh
+python /skills/weekly-skill/scripts/series_qc.py \
+  --spec /app/work/series_qc_spec.json \
+  --report /app/output/series_qc.json
+```
+
+If the Skill is mounted differently, resolve the script relative to the actual `SKILL.md`. Relative paths in the spec resolve from the spec directory. A validator PASS covers only declared structural/config checks, never scientific/visual correctness by itself. Any FAIL must be fixed or disclosed in the runtime audit and result status required by the case.
+
+## 5. Write result.json last from the real contract
+
+Draft `/app/work/result_draft.json` with the current `case_id` and **all** fields required by this case's `output_contract`, using actual delivered relative paths and truthful statuses. Do not reuse the synthetic example's fields. Validate and write:
 
 ```sh
 python /skills/weekly-skill/scripts/contract_result.py \
@@ -116,8 +119,8 @@ python /skills/weekly-skill/scripts/contract_result.py \
   --output-root /app/output --output /app/output/result.json --check-artifacts
 ```
 
-Read the final `result.json` back and confirm every referenced artifact exists and is nonempty. If the contract uses schema features beyond the validator's subset, satisfy the original schema manually and disclose the limitation; never invent fields to make a template pass.
+Read the final JSON and confirm every referenced artifact exists and is nonempty. If the contract cannot be parsed by the provided subset validator, manually satisfy its exact schema and disclose that limitation; never invent fields to make a generic template pass.
 
 ## Boundaries
 
-No scientific discovery, terminology invention, topology redesign, automatic translation, credential use, dependency installation, or fabricated checks. Model generation is for artwork reconstruction only — never a substitute for exact SVG label editing or for verification.
+No scientific discovery, terminology invention, topology redesign, automatic translation, credential use, dependency installation, or fabricated checks. Model generation is appropriate for raster/artwork reconstruction, not as a substitute for exact SVG label editing or for verification.
